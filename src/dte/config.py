@@ -76,6 +76,17 @@ BASELINE_MIN_DAYS = 14
 BASELINE_WINDOW_DAYS = 30
 DEVIATION_Z_THRESHOLD = 2.0
 DEVIATION_SUSTAINED_DAYS = 3
+# Drift detection against the frozen anchor — ADR-0014, docs/16 §6.
+# CALIBRATION PARAMETERS, in multiples of the anchor sigma. k = 0.5 targets a sustained shift of
+# about 1 sigma. h is chosen from the synthetic trade-off table in docs/16 §6 (false alerts per
+# patient-year against detection delay); it is a starting point, not a tuned value.
+# The anchor is frozen from a full window, not the 14-day minimum: a median and spread from 14
+# points were too noisy and drove most false drift alerts in synthetic testing (docs/16 §6).
+ANCHOR_MIN_OBSERVATIONS = BASELINE_WINDOW_DAYS
+DRIFT_CUSUM_K = 0.5
+DRIFT_CUSUM_H = 8.0
+# SAFETY INVARIANT: caps any single reading's contribution so one outlier cannot raise an alert.
+DRIFT_CUSUM_CLIP = 3.0
 STALE_AFTER_HOURS = 72
 
 # --------------------------------------------------------------------------------------

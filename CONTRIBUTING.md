@@ -103,13 +103,14 @@ description:
 
 - Which subgroups the change was evaluated across (at minimum: age band, sex, and one proxy for
   under-representation in the training distribution).
-- The largest accuracy gap between any subgroup and the population average, and whether it exceeds
-  the 10 percentage-point gate defined in `docs/06-validation-and-benchmarks.md`.
+- The largest gap between any subgroup and the population average on accuracy, sensitivity and
+  false-positive rate, its 95% upper bound, and whether either exceeds the 10 percentage-point gate
+  defined in `docs/07-validation-and-benchmarks.md` (see ADR-0015).
 - Whether the change makes any model output less explainable, and if so, why that is acceptable.
 
-The published literature documents accuracy falling by fifteen to twenty points on under-represented
-populations in exactly this class of model. A fairness check that is skipped once tends to stay
-skipped.
+Aggregate accuracy hides subgroup failure, and a fairness check that is skipped once tends to stay
+skipped. (An earlier version of this paragraph quoted a specific "fifteen to twenty point" loss;
+that citation could not be verified and was removed, as recorded in docs/07 §7.2.)
 
 ## Code of Conduct
 

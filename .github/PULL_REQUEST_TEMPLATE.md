@@ -32,12 +32,11 @@
 If applicable:
 
 - Subgroups evaluated: <!-- at minimum: age band, sex, and one proxy for under-representation -->
-- Largest accuracy gap vs. population average: <!-- % -->
+- Largest gap vs. population average (accuracy, sensitivity, false-positive rate) and its 95% upper bound: <!-- % -->
 - Does it exceed the 10 percentage-point gate in `docs/07-validation-and-benchmarks.md`? <!-- yes/no -->
 - Does this change make any model output less explainable? If so, why is that acceptable?
 
 <!--
-The published literature documents accuracy falling by 15-20 points on under-represented
-populations in exactly this class of model. A fairness check that is skipped once tends to stay
-skipped.
+Aggregate accuracy hides subgroup failure, and a fairness check that is skipped once tends to stay
+skipped. (A specific "15-20 point" figure used here earlier could not be verified; see ADR-0015.)
 -->

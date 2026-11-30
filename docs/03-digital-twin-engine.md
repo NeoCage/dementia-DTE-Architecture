@@ -95,6 +95,7 @@ classDiagram
 |---|---|
 | **Baseline is per-patient and never population-derived.** | Principle P1. A gait speed of 0.9 m/s is unremarkable for one person and alarming for another. |
 | **Baseline requires `n ≥ 14` days before it is `is_established`.** | Before that, no deviation alert can fire. Firing alerts against an unestablished baseline is how monitoring pilots generate noise in week one and get abandoned in week six. |
+| **Two references: a rolling 30-day baseline and a frozen anchor.** | The rolling baseline answers "is today unusual?". The anchor, frozen once after 30 days and reset only by a clinician, answers "has this person drifted from where they started?". A baseline that only rolls absorbs slow decline ([ADR-0014](adr/0014-frozen-anchor-for-drift-detection.md), [§16.6](16-worked-by-hand.md#6-slow-decline-and-a-baseline-that-moves)). |
 | **Every write appends a `ProvenanceRecord`.** | Source device, ingestion time, transform version, consent basis. Required for audit ([§8.6](08-security-and-privacy.md#86-audit-and-provenance)). |
 | **Reads are gated by `ConsentSnapshot`.** | If location consent is withdrawn, location features become unreadable — not merely hidden in the UI. |
 | **State is append-only; the current view is a projection.** | You must be able to reconstruct what the twin looked like when a clinician acted on it. |

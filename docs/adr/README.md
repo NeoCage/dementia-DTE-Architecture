@@ -29,3 +29,5 @@ without having been in the room.
 Copy [`0000-template.md`](0000-template.md), increment the number, and add a row above.
 See [`../../CONTRIBUTING.md`](../../CONTRIBUTING.md#architecture-decision-records).
 | [ADR-0013](0013-biomarker-as-attribution-axis.md) | Biomarker status as an attribution axis, not a precondition | Accepted | Supersedes ADR-0009 |
+| [ADR-0014](0014-frozen-anchor-for-drift-detection.md) | Detect slow drift against a frozen anchor, not only a rolling baseline | Accepted | Deviation detection, B2.1 |
+| [ADR-0015](0015-fairness-gate-requires-precision.md) | The fairness gate must rule out a gap, not just fail to measure one | Accepted | Extends ADR-0007 |

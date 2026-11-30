@@ -31,7 +31,8 @@ You can skip every other document.
 
 **"I'm a researcher, reviewer or examiner. Where does this come from?"**
 → [§2 Requirements](02-requirements-and-traceability.md) (traces every design decision back to the
-source book) → [`adr/`](adr/) (records *why* each decision was made) → [`REFERENCES.md`](REFERENCES.md).
+source book) → [`adr/`](adr/) (records *why* each decision was made) → [`REFERENCES.md`](REFERENCES.md)
+→ [§16 Worked by Hand](16-worked-by-hand.md) (checks the numbers inside the design).
 
 **"I'm a person living with dementia, or a caregiver."**
 → [§10 Governance & Ethics](10-governance-and-ethics.md) is written to be read without technical
@@ -57,7 +58,8 @@ Your critique is welcome — see [`../CONTRIBUTING.md`](../CONTRIBUTING.md#clini
 | 11 | [Implementation Roadmap](11-implementation-roadmap.md) | Six phases from single-clinic pilot to multi-site federation, with go / no-go criteria. |
 | 12 | [Glossary](12-glossary.md) | Every acronym and term, defined in plain language. |
 | [15](15-fidelity-ladder.md) | The Fidelity Ladder — tiers, claim ceilings, and the scenario suite | 20 min |
-| — | [Architecture Decision Records](adr/) | Thirteen records of *why* the significant choices were made, and what was rejected. |
+| 16 | [Worked by Hand](16-worked-by-hand.md) | The engine's key calculations done on paper, checked against the code and synthetic data — and what they exposed. |
+| — | [Architecture Decision Records](adr/) | Fifteen records of *why* the significant choices were made, and what was rejected. |
 | — | [References](REFERENCES.md) | Numbered citation list used throughout. |
 
 ## Diagram sources

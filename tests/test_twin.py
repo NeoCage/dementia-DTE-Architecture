@@ -162,3 +162,60 @@ class TestTwinState:
         assert "is_established" in d["baseline"]
         assert isinstance(d["as_of"], str), "datetimes must serialise to ISO strings"
         assert "_values" not in str(d), "internal buffers must not leak into the export"
+
+
+class TestWindowAndAnchor:
+    """ADR-0014 and docs/16 §6."""
+
+    @staticmethod
+    def _feed(values: list[float]) -> Baseline:
+        b = Baseline()
+        start = _utc(days_ago=len(values) + 1)
+        for i, v in enumerate(values):
+            b.update({"g": v}, at=start + timedelta(days=i))
+        return b
+
+    def test_rolling_window_holds_thirty_days_of_daily_data(self):
+        """Regression: the old bound of window_days * 24 values kept ~2 years of daily data."""
+        b = self._feed([1.0 + 0.001 * i for i in range(120)])
+        assert b.stats["g"].n <= 31
+
+    def test_window_without_timestamps_falls_back_to_count(self):
+        s = RollingStat(window_days=30)
+        for i in range(100):
+            s.update(float(i))
+        assert s.n == 30
+
+    def test_anchor_is_frozen_after_a_full_window_and_does_not_move(self):
+        b = self._feed([1.0 + 0.01 * ((-1) ** i) for i in range(30)])
+        anchor = b.stats["g"].anchor_median
+        assert anchor is not None
+        later = self._feed([1.0 + 0.01 * ((-1) ** i) for i in range(30)] + [0.5] * 40)
+        assert later.stats["g"].anchor_median == anchor
+        assert later.stats["g"].median < anchor
+
+    def test_reanchor_is_explicit(self):
+        b = self._feed(
+            [1.0 + 0.01 * ((-1) ** i) for i in range(30)]
+            + [0.8 + 0.01 * ((-1) ** i) for i in range(40)]
+        )
+        assert b.stats["g"].anchor_median > 0.95
+        assert b.reanchor("g") == ["g"]
+        assert b.stats["g"].anchor_median < 0.85
+
+    def test_anchor_spread_is_widened_for_autocorrelation(self):
+        import math
+
+        smooth = [1.0 + 0.05 * math.sin(i / 3.0) for i in range(30)]  # strongly autocorrelated
+        s = self._feed(smooth).stats["g"]
+        assert s.anchor_sigma is not None
+        assert s.anchor_sigma > s.std
+
+    def test_frequent_readings_do_not_anchor_early(self):
+        """30 readings in 30 hours must not freeze an anchor: it would describe one day."""
+        b = Baseline()
+        start = _utc(days_ago=20)
+        for i in range(24 * 16):  # hourly for 16 days: established, but not a full window
+            b.update({"g": 1.0 + 0.01 * ((-1) ** i)}, at=start + timedelta(hours=i))
+        assert b.is_established
+        assert b.stats["g"].anchor_median is None

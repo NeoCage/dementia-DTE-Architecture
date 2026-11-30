@@ -99,7 +99,7 @@ Implementation: [`../src/dte/signals/eeg.py`](../src/dte/signals/eeg.py).
 |---|---|---|
 | MCI→dementia risk (R1) | **Ensemble: random forest + gradient-boosted trees**, soft-voted | No single algorithm wins every dementia-prediction task; ensembles have reached close to **88%** accuracy in multimodal risk stratification (🔵 [4]). Native feature importances give explainability for free. |
 | Cognitive trajectory (R1/R2) | **Per-patient linear mixed-effects / robust regression with explicit CI** | Interpretable, works with very few observations, and honest about uncertainty. |
-| Baseline deviation (R2) | **Rolling robust z-score with CUSUM change detection** | Not machine learning at all, and that is the point. A statistical method the nurse-navigator can understand and challenge beats a black box for this task. |
+| Baseline deviation (R2) | **Rolling robust z-score for acute change, plus CUSUM against a frozen anchor for slow drift** ([ADR-0014](adr/0014-frozen-anchor-for-drift-detection.md)) | Not machine learning at all, and that is the point. A statistical method the nurse-navigator can understand and challenge beats a black box for this task. |
 | Cue selection (R3) | **Contextual bandit, ε-greedy** | Converges in the small number of episodes available; auditable arm-by-arm ([ADR-0008](adr/0008-contextual-bandit-for-cue-selection.md)). |
 
 Deep networks are deliberately not used. Full reasoning in

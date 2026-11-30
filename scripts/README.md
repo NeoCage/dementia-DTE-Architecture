@@ -14,3 +14,9 @@ make check     # runs all three
 
 These are heuristic backstops, not substitutes for review. `check_data_safety.py` in particular
 cannot detect a re-identifiable EEG file — only obvious textual leaks.
+
+## Other scripts
+
+| Script | Purpose |
+|---|---|
+| [`worked_examples.py`](worked_examples.py) | Reproduces every number in [`docs/16-worked-by-hand.md`](../docs/16-worked-by-hand.md) using the repository's own code. `PYTHONPATH=src python scripts/worked_examples.py [--section N]` |

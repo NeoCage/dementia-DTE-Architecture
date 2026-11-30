@@ -70,11 +70,23 @@ jobs:
       # ADR-0007: the gate runs AUTOMATICALLY, not as a manual review step. A gate a human has to
       # remember to run is a gate that gets skipped under deadline pressure — which is exactly
       # when a biased model is most likely to ship.
-      # n must be large enough that every subgroup reaches MIN_SUBGROUP_N. At small n the gate
-      # blocks because subgroups are uncertifiable, which is correct behaviour but tests a
-      # different property than the one this step is checking.
+      # n must be large enough that every subgroup is certifiable: since ADR-0015 that means the
+      # 95% upper bound on every gap (accuracy, sensitivity, false-positive rate) is within 10
+      # points, not just n >= 30. At n=2000 the smallest synthetic subgroup has about 10 positive
+      # cases, which cannot certify sensitivity; 12000 can (about 10 s on a CI runner). At small n
+      # the gate blocks because subgroups are uncertifiable, which is correct behaviour but tests
+      # a different property than the one this step is checking.
       - name: Gate must pass on a fair, adequately powered cohort
-        run: PYTHONPATH=src python -m dte.cli fairness --n 2000 --noise 1.0
+        run: PYTHONPATH=src python -m dte.cli fairness --n 12000 --noise 1.0
+
+      - name: Gate must BLOCK a biased cohort even when it is adequately powered
+        run: |
+          if PYTHONPATH=src python -m dte.cli fairness --n 12000 --noise 4.0; then
+            echo "::error::The fairness gate PASSED a large biased cohort. The gate is broken."
+            exit 1
+          else
+            echo "Gate correctly blocked the large biased cohort."
+          fi
 
       - name: Gate must BLOCK on a biased cohort
         run: |
