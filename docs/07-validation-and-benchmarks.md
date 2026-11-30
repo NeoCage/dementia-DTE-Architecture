@@ -94,15 +94,22 @@ flowchart TB
     SPLIT --> G6["Site / geography"]
     G1 & G2 & G3 & G4 & G5 & G6 --> CALC["Per-subgroup:<br/>sensitivity, FPR,<br/>calibration, AUC"]
     CALC --> GAP["max_gap = max over subgroups<br/>of |metric − population metric|"]
-    GAP --> D{"max_gap ≤ 10 pts<br/>AND every subgroup<br/>n ≥ 30?"}
+    GAP --> D{"95% upper bound of<br/>every gap ≤ 10 pts<br/>AND every subgroup<br/>n ≥ 30?"}
     D -->|yes| PASS["✅ Gate passed.<br/>max_gap recorded in<br/>model registry."]
     D -->|"gap too large"| F1["❌ BLOCKED<br/>→ rebalance training data<br/>→ add explicit fairness<br/>&nbsp;&nbsp;&nbsp;constraints"]
-    D -->|"subgroup too small"| F2["❌ BLOCKED<br/>→ cannot certify.<br/>Collect more data or<br/>narrow the intended<br/>population <b>in writing</b>."]
+    D -->|"subgroup too small<br/>or too imprecise"| F2["❌ BLOCKED<br/>→ cannot certify.<br/>Collect more data or<br/>narrow the intended<br/>population <b>in writing</b>."]
     F1 --> M
     F2 --> NARROW["Restrict model's<br/>documented intended use"]
     style D fill:#dc2626,stroke:#991b1b,color:#fff
     style PASS fill:#dcfce7,stroke:#16a34a
 ```
+
+**Precision, not just a point estimate ([ADR-0015](adr/0015-fairness-gate-requires-precision.md)).**
+With 30 people at 80% accuracy the 95% margin of error is about ±14 points, wider than the gap the
+gate tests for (🟡 ILLUSTRATIVE arithmetic, [§16.8](16-worked-by-hand.md#8-how-many-people-a-fairness-check-needs)).
+The implemented gate therefore passes a subgroup only when the upper bound of a 95% Wilson interval
+on its gap is within the 10-point threshold, for accuracy, sensitivity and false-positive rate.
+Calibration and AUC are not yet gated in code.
 
 ### Three rules that make the gate real rather than decorative
 
@@ -255,7 +262,7 @@ A release proceeds only if all of the following hold.
 | **B4.3 time to institutionalisation** | ✅ **Yes** |
 | **B4.4 carer anxiety not worsened at ≥6 months** | ✅ **Yes — blocks MAP release specifically** |
 | **Claim ceiling respected: no output above its tier** | ✅ **Yes — enforced in code, `tests/test_tiers.py`** |
-| Every subgroup has n ≥ 30, or population narrowed in writing | ✅ Yes |
+| Every subgroup has n ≥ 30 and a gap upper bound ≤ 10 pts ([ADR-0015](adr/0015-fairness-gate-requires-precision.md)), or population narrowed in writing | ✅ Yes |
 | Named accountable owner recorded for every model | ✅ Yes |
 | B1.4, B1.6, B2.3, B2.5, B3.3–B3.5, B4.5 | ⚠️ Warning + documented review |
 

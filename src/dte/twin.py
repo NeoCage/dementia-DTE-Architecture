@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from dte.config import (
+    ANCHOR_MIN_OBSERVATIONS,
     BASELINE_MIN_DAYS,
     BASELINE_WINDOW_DAYS,
     STALE_AFTER_HOURS,
@@ -26,9 +27,51 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _lag1_autocorrelation(values: list[float], cap: float = 0.8) -> float:
+    """Lag-1 autocorrelation in time order, clipped to [0, cap]. 0.0 when not estimable."""
+    n = len(values)
+    if n < 4:
+        return 0.0
+    a, b = values[:-1], values[1:]
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    va = sum((x - ma) ** 2 for x in a)
+    vb = sum((y - mb) ** 2 for y in b)
+    if va <= 0 or vb <= 0:
+        return 0.0
+    r = sum((x - ma) * (y - mb) for x, y in zip(a, b)) / math.sqrt(va * vb)
+    return min(max(r, 0.0), cap)
+
+
+def _median(sorted_vals: list[float]) -> float:
+    n = len(sorted_vals)
+    if n == 0:
+        return 0.0
+    mid = n // 2
+    return sorted_vals[mid] if n % 2 else (sorted_vals[mid - 1] + sorted_vals[mid]) / 2
+
+
 @dataclass
 class RollingStat:
-    """Rolling distributional statistics for one feature, for one patient."""
+    """Rolling distributional statistics for one feature, for one patient.
+
+    Two references are kept, because two different questions are asked of them:
+
+    * The **rolling** statistics (``mean``, ``std``, ``median``, ``mad``) describe the last
+      ``window_days`` of observations. They answer "is today unusual compared with the last
+      month?" — the acute question.
+    * The **anchor** (``anchor_median``, ``anchor_sigma``) is frozen once, after a full window
+      of observations (``ANCHOR_MIN_OBSERVATIONS`` readings spread over the window). It answers
+      "has this person drifted from where they started?" — the slow-decline question.
+
+    WHY BOTH ARE NEEDED (ADR-0014)
+    ------------------------------
+    A rolling reference absorbs whatever is happening to the person. Under a slow, steady decline
+    — the typical course of dementia — each new low reading pulls the rolling median down and
+    widens the MAD, so the decline rarely looks unusual against its own recent past. In a synthetic
+    test (docs/16 §6) the previous live-updating baseline caught a sustained decline in only 11 of
+    25 runs, median 87 days after onset. The anchor does not move, so drift against it accumulates
+    and can be detected.
+    """
 
     mean: float = 0.0
     std: float = 0.0
@@ -36,28 +79,92 @@ class RollingStat:
     mad: float = 0.0  # median absolute deviation — used for robust z-scores
     n: int = 0
     window_days: int = BASELINE_WINDOW_DAYS
+    anchor_median: Optional[float] = None
+    anchor_sigma: Optional[float] = None
+    anchored_at: Optional[datetime] = None
     _values: list[float] = field(default_factory=list, repr=False)
+    _times: list[Optional[datetime]] = field(default_factory=list, repr=False)
+    _first_at: Optional[datetime] = field(default=None, repr=False)
 
-    def update(self, value: float) -> None:
+    def update(self, value: float, at: Optional[datetime] = None) -> None:
         if value is None or (isinstance(value, float) and math.isnan(value)):
             return
         self._values.append(float(value))
-        # Bound memory: keep the most recent window (assumes roughly daily observations).
-        if len(self._values) > self.window_days * 24:
-            self._values = self._values[-self.window_days * 24 :]
+        self._times.append(at)
+        if self._first_at is None and at is not None:
+            self._first_at = at
+        self._trim(at)
         vals = sorted(self._values)
         self.n = len(vals)
         self.mean = sum(vals) / self.n
-        if self.n > 1:
-            var = sum((v - self.mean) ** 2 for v in vals) / (self.n - 1)
-            self.std = math.sqrt(var)
-        self.median = (
-            vals[self.n // 2] if self.n % 2 else (vals[self.n // 2 - 1] + vals[self.n // 2]) / 2
+        self.std = (
+            math.sqrt(sum((v - self.mean) ** 2 for v in vals) / (self.n - 1)) if self.n > 1 else 0.0
         )
-        devs = sorted(abs(v - self.median) for v in vals)
-        self.mad = (
-            devs[self.n // 2] if self.n % 2 else (devs[self.n // 2 - 1] + devs[self.n // 2]) / 2
-        )
+        self.median = _median(vals)
+        self.mad = _median(sorted(abs(v - self.median) for v in vals))
+
+    def _trim(self, at: Optional[datetime]) -> None:
+        """Keep only the last ``window_days`` of observations.
+
+        Time-based when timestamps are supplied. Without timestamps it falls back to keeping the
+        last ``window_days`` values, which is correct only for one observation per day.
+
+        This replaces an earlier count of ``window_days * 24`` values, which with daily data held
+        about two years of history while the documentation (docs/03 §3.1) promised 30 days.
+        """
+        if at is not None:
+            cutoff = at - timedelta(days=self.window_days)
+            keep = [i for i, t in enumerate(self._times) if t is None or t > cutoff]
+            if len(keep) != len(self._values):
+                self._values = [self._values[i] for i in keep]
+                self._times = [self._times[i] for i in keep]
+        elif len(self._values) > self.window_days:
+            self._values = self._values[-self.window_days :]
+            self._times = self._times[-self.window_days :]
+
+    def ready_to_anchor(self, at: Optional[datetime]) -> bool:
+        """Enough readings, spread over (nearly) a full window.
+
+        Counting readings alone is not enough: with several readings a day, 30 of them can arrive
+        in a few days, and an anchor frozen from a few days describes those days, not the person.
+        Without timestamps the count is the only test available.
+        """
+        if self.anchor_median is not None or self.n < ANCHOR_MIN_OBSERVATIONS:
+            return False
+        if at is None or self._first_at is None:
+            return True
+        return (at - self._first_at) >= timedelta(days=self.window_days - 1)
+
+    def freeze_anchor(self, at: Optional[datetime] = None) -> bool:
+        """Freeze the current rolling median and spread as the long-term reference.
+
+        Returns False (and freezes nothing) if the spread cannot be estimated. Called once by
+        :class:`Baseline` when a feature has ``ANCHOR_MIN_OBSERVATIONS`` observations, and again
+        only through :meth:`Baseline.reanchor`, which is a documented clinical action.
+
+        HOW THE SPREAD IS SET, AND WHY IT IS DELIBERATELY WIDE (docs/16 §6)
+        ------------------------------------------------------------------
+        The drift check adds up small departures over weeks, so any error in the anchor is added
+        up too. Two errors dominated false alerts in synthetic testing:
+
+        1. **An under-estimated spread.** A MAD from 30 points can easily be 25% low. The larger
+           of the MAD-based and the ordinary standard deviation is used.
+        2. **Day-to-day correlation.** Daily readings are not independent — a bad week is a run
+           of bad days. A sum of correlated values varies more than a sum of independent ones,
+           by a factor of about sqrt((1 + r) / (1 - r)) for lag-1 correlation r. The spread is
+           widened by that factor, with r clipped to [0, 0.8].
+
+        Widening the spread makes drift slower to detect; that cost is quantified in docs/16 §6.
+        """
+        robust_sigma = self.mad / 0.6745 if self.mad > 0 else 0.0
+        sigma = max(robust_sigma, self.std)
+        if self.n < 2 or sigma <= 0:
+            return False
+        r = _lag1_autocorrelation(self._values)
+        self.anchor_median = self.median
+        self.anchor_sigma = sigma * math.sqrt((1.0 + r) / (1.0 - r))
+        self.anchored_at = at or _utcnow()
+        return True
 
     def z_score(self, value: float) -> Optional[float]:
         """Standard z-score. Returns None when the baseline cannot support one."""
@@ -118,10 +225,33 @@ class Baseline:
         for name, value in features.items():
             if value is None:
                 continue
-            self.stats.setdefault(name, RollingStat(window_days=self.window_days)).update(value)
+            self.stats.setdefault(name, RollingStat(window_days=self.window_days)).update(
+                value, at=at
+            )
         self.n_observations += 1
         if self.is_established and self.established_at is None:
             self.established_at = at
+        if self.is_established:
+            # Anchor every feature that has enough history and no anchor yet. A feature that
+            # starts arriving later (a wristband added in month three) gets its own anchor once
+            # it has a full window of its own, not the moment it first appears.
+            for stat in self.stats.values():
+                if stat.ready_to_anchor(at):
+                    stat.freeze_anchor(at)
+
+    def reanchor(self, feature: Optional[str] = None, at: Optional[datetime] = None) -> list[str]:
+        """Reset the long-term reference to the current rolling statistics.
+
+        This is a CLINICAL ACTION, not maintenance. It is the right step after a clinician has
+        reviewed a drift alert and accepted the person's new level as their new normal (for
+        example after a confirmed change in stage). Without it, a confirmed decline keeps
+        re-alerting. It must never run on a schedule: re-anchoring automatically would recreate
+        exactly the absorption problem the anchor exists to prevent (ADR-0014).
+
+        Returns the features that were re-anchored.
+        """
+        names = [feature] if feature is not None else list(self.stats)
+        return [n for n in names if n in self.stats and self.stats[n].freeze_anchor(at)]
 
     def deviation(
         self, feature: str, value: Optional[float], robust: bool = True

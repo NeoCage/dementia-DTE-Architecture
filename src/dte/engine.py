@@ -445,7 +445,13 @@ class TwinEngine:
         if dev is not None:
             z = dev.payload.get("robust_z")
             days = dev.payload.get("sustained_days", 0)
+            drift = dev.payload.get("kind") == "drift"
             severity = "high" if (z is not None and abs(z) >= 3.0) else "moderate"
+            pattern = (
+                "a slow drift away from where this person started (ADR-0014)"
+                if drift
+                else f"a sustained departure over {days} observations"
+            )
             candidates.append(
                 (
                     "clinical",
@@ -453,9 +459,8 @@ class TwinEngine:
                     f"Review this household this week ({severity} priority)",
                     dev.explanation,
                     "Call the caregiver, confirm against what she is seeing, and decide "
-                    "whether this warrants a visit. The twin reports a sustained departure over "
-                    f"{days} observations; it is not a diagnosis and it has no clinical finding "
-                    "behind it.",
+                    f"whether this warrants a visit. The twin reports {pattern}; it is not a "
+                    "diagnosis and it has no clinical finding behind it.",
                     24 if severity == "high" else 72,
                 )
             )

@@ -9,11 +9,11 @@ TWO DELIBERATE CHOICES WORTH READING
    confident-looking forecast built on two data points is how a forecasting tool loses clinical
    trust permanently.
 
-2. **Deviation detection uses no machine learning at all** — a rolling robust z-score with CUSUM
-   change detection. That is an architectural decision, not a shortfall (ADR-0004). A statistical
-   method the nurse-navigator can understand and challenge beats a marginally better black box
-   for this task, and it reduces the explainability burden, the drift surface and the compute
-   footprint simultaneously.
+2. **Deviation detection uses no machine learning at all** — a rolling robust z-score for acute
+   change, plus a CUSUM against a frozen anchor for slow drift (ADR-0014). That is an
+   architectural decision, not a shortfall (ADR-0004). A statistical method the nurse-navigator
+   can understand and challenge beats a marginally better black box for this task, and it reduces
+   the explainability burden, the drift surface and the compute footprint simultaneously.
 """
 
 from __future__ import annotations
@@ -23,10 +23,14 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 import numpy as np
+from scipy import stats as _stats
 
 from dte.config import (
     DEVIATION_SUSTAINED_DAYS,
     DEVIATION_Z_THRESHOLD,
+    DRIFT_CUSUM_CLIP,
+    DRIFT_CUSUM_H,
+    DRIFT_CUSUM_K,
 )
 from dte.twin import Baseline
 
@@ -141,7 +145,11 @@ def forecast_trajectory(
     sxx = float(np.sum((t - t_mean) ** 2)) or 1e-9
     # Prediction interval widens with distance from the observed range — as it should.
     se_pred = resid_se * np.sqrt(1.0 + 1.0 / n + (t_future - t_mean) ** 2 / sxx)
-    tcrit = 1.96 if n > 30 else 2.78  # coarse; exact t would need scipy.stats
+    # Exact two-sided 95% t critical value for n - 2 degrees of freedom. An earlier version used
+    # 2.78 for every n <= 30, which is the value for 4 degrees of freedom. At the minimum of three
+    # visits (1 degree of freedom) the correct value is 12.71, so the interval was about 4.6 times
+    # too narrow exactly where the data are thinnest (docs/16 §9).
+    tcrit = float(_stats.t.ppf(0.975, dof))
     lower = projected - tcrit * se_pred
     upper = projected + tcrit * se_pred
 
@@ -178,11 +186,15 @@ class DeviationResult:
     sustained_days: int
     change_point_index: Optional[int]
     detail: str
+    kind: Optional[str] = None  # "acute", "drift", or None when no deviation
+    drift_cusum: Optional[float] = None  # peak CUSUM statistic, in units of anchor sigma
 
     def to_dict(self) -> dict[str, object]:
         return {
             "feature": self.feature,
             "deviated": self.deviated,
+            "kind": self.kind,
+            "drift_cusum": round(self.drift_cusum, 3) if self.drift_cusum is not None else None,
             "robust_z": round(self.robust_z, 3) if self.robust_z is not None else None,
             "sustained_days": self.sustained_days,
             "change_point_index": self.change_point_index,
@@ -191,28 +203,63 @@ class DeviationResult:
 
 
 class DeviationDetector:
-    """Rolling robust z-score plus CUSUM change detection against a personal baseline.
+    """Two checks against a personal baseline: acute change and slow drift.
 
     No machine learning. See the module docstring for why that is deliberate.
+
+    * **Acute** — robust z-score against the rolling 30-day baseline, breaching on
+      ``sustained_days`` consecutive observations. Catches a sudden change (a fall, an infection,
+      a medication change) within days.
+    * **Drift** — two-sided CUSUM against the frozen anchor (ADR-0014). Catches a slow decline
+      that the rolling baseline absorbs. Either check alone can raise a deviation.
+
+    WHY THE DRIFT CHECK IS TWO-SIDED
+    --------------------------------
+    The direction that matters differs by feature: gait speed and RMSSD fall, resting heart rate
+    rises. A one-sided check would need a per-feature direction table that nobody has validated.
+    Two-sided costs some false alerts; the cost is quantified in docs/16 §6 and accepted there.
     """
 
     def __init__(
         self,
         z_threshold: float = DEVIATION_Z_THRESHOLD,
         sustained_days: int = DEVIATION_SUSTAINED_DAYS,
+        drift_k: float = DRIFT_CUSUM_K,
+        drift_h: float = DRIFT_CUSUM_H,
     ) -> None:
         self.z_threshold = z_threshold
         self.sustained_days = sustained_days
+        self.drift_k = drift_k
+        self.drift_h = drift_h
 
     @staticmethod
-    def _cusum(values: np.ndarray, target: float, k: float, h: float) -> Optional[int]:
-        """One-sided downward CUSUM. Returns the index where the change was detected."""
-        s = 0.0
+    def _cusum(
+        values: np.ndarray,
+        target: float,
+        sigma: float,
+        k: float,
+        h: float,
+        clip: float = DRIFT_CUSUM_CLIP,
+    ) -> tuple[Optional[int], float]:
+        """Two-sided tabular CUSUM in sigma units, with each step capped at ``clip``.
+
+        ``k`` is the allowance (half the shift worth detecting) and ``h`` the decision interval,
+        both in multiples of ``sigma``. Returns ``(index_of_first_crossing_or_None, peak)``.
+
+        The cap is a safety property, not tuning: without it one wild reading (z = -20) would
+        cross the threshold by itself, and "one bad reading must not raise an alert" is a
+        tested invariant. Capped at 3, a single reading adds at most 2.5 sigma. Slow decline is
+        made of small departures and is unaffected by the cap.
+        """
+        hi = lo = peak = 0.0
         for i, v in enumerate(values):
-            s = max(0.0, s + (target - v) - k)
-            if s > h:
-                return i
-        return None
+            z = min(max((float(v) - target) / sigma, -clip), clip)
+            hi = max(0.0, hi + z - k)
+            lo = max(0.0, lo - z - k)
+            peak = max(peak, hi, lo)
+            if hi > h or lo > h:
+                return i, peak
+        return None, peak
 
     def evaluate(
         self,
@@ -221,6 +268,9 @@ class DeviationDetector:
         baseline: Baseline,
     ) -> DeviationResult:
         """Assess whether a feature has deviated meaningfully from the personal baseline.
+
+        ``recent_values`` should be the recent history in time order, most recent last. The
+        drift check needs weeks of it to be useful; the engine passes up to 60 observations.
 
         SAFETY INVARIANT: returns ``deviated=False`` if the baseline is not yet established.
         Alerting against an unestablished baseline is how monitoring pilots generate noise in
@@ -263,22 +313,36 @@ class DeviationDetector:
                 sustained += 1
             else:
                 break
+        acute = sustained >= self.sustained_days
 
-        sigma = stat.mad / 0.6745 if stat.mad > 0 else stat.std
-        cp = (
-            self._cusum(vals, target=stat.median, k=0.5 * sigma, h=4.0 * sigma)
-            if sigma > 0
-            else None
-        )
+        # Drift check against the frozen anchor. Only observations after the anchor was set are
+        # meaningful here, but the caller's history is not timestamped, so the whole recent
+        # window is used. Pre-anchor values sit at the anchor by construction and add nothing.
+        cp: Optional[int] = None
+        peak: Optional[float] = None
+        drift = False
+        if stat.anchor_median is not None and stat.anchor_sigma:
+            cp, peak = self._cusum(
+                vals, stat.anchor_median, stat.anchor_sigma, self.drift_k, self.drift_h
+            )
+            drift = cp is not None
 
-        deviated = sustained >= self.sustained_days
+        deviated = acute or drift
+        kind = "acute" if acute else ("drift" if drift else None)
         detail = (
             f"{feature}={vals[-1]:.3f} vs personal median {stat.median:.3f} "
             f"(robust z={latest_z:+.2f}), sustained {sustained} consecutive observations "
             f"(threshold {self.sustained_days}). Baseline n={stat.n} over "
             f"{stat.window_days} days."
         )
+        if stat.anchor_median is not None:
+            detail += (
+                f" Drift vs anchor median {stat.anchor_median:.3f}: CUSUM peak "
+                f"{peak:.1f} sigma (threshold {self.drift_h:.1f})."
+            )
         if cp is not None:
-            detail += f" CUSUM change point at index {cp}."
+            detail += f" Drift threshold crossed at index {cp}."
 
-        return DeviationResult(feature, deviated, latest_z, sustained, cp, detail)
+        return DeviationResult(
+            feature, deviated, latest_z, sustained, cp, detail, kind=kind, drift_cusum=peak
+        )

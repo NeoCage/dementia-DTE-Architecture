@@ -5,17 +5,14 @@ Implements ``docs/07-validation-and-benchmarks.md`` §7.4 and
 
 WHY THIS EXISTS
 ---------------
-Models trained on largely Western datasets have been documented losing FIFTEEN TO TWENTY points of
-accuracy on minority populations (docs/REFERENCES.md [14][19]). Accuracy has been observed falling
-to around 70% in under-represented groups (docs/REFERENCES.md [19]).
+Aggregate accuracy hides subgroup failure completely. A model can report 88% overall while
+performing far worse for one group, and nothing on the dashboard says so. And a gap does not close
+by itself as datasets grow; it closes through deliberate rebalancing and explicit fairness
+constraints (docs/REFERENCES.md [13]).
 
-Two things follow, and the second is the one usually missed:
-
-1. Aggregate accuracy hides this completely. A model can report 88% overall while performing at
-   70% for one group, and nothing on the dashboard says so.
-2. **The gap does not close by itself as datasets grow.** It closes through deliberate rebalancing
-   and explicit fairness constraints (docs/REFERENCES.md [13]). "We'll fix it when we have more
-   data" has not historically worked.
+An earlier version of this docstring quoted a specific "fifteen to twenty point" loss on minority
+populations. docs/07 §7.2 records that this citation could not be verified and removed it; the
+claim is removed here too. The argument for the gate does not depend on it (ADR-0015).
 
 THREE RULES THAT MAKE THIS REAL RATHER THAN DECORATIVE
 ------------------------------------------------------
@@ -30,8 +27,19 @@ THREE RULES THAT MAKE THIS REAL RATHER THAN DECORATIVE
 
 A NOTE ON THE 10-POINT THRESHOLD
 --------------------------------
-It is a judgement call, not a derived constant — defensible as roughly half the documented
-15-20 point failure, but a choice. It is recorded as one (ADR-0007).
+It is a judgement call, not a derived constant, and it is recorded as one (ADR-0007).
+
+WHY A POINT ESTIMATE IS NOT ENOUGH (ADR-0015)
+---------------------------------------------
+With n = 30 and accuracy near 80%, the 95% margin of error on a subgroup's accuracy is about
++/-14 points (docs/16 §8) — wider than the 10-point gap the gate exists to detect. A measured gap
+of 3 points on 30 people is consistent with a true gap of 17. So a subgroup passes only if the
+UPPER 95% bound of its gap is within the threshold, on accuracy, sensitivity and false-positive
+rate. A subgroup too small for that is "not enough data to certify", which blocks under rule 2.
+
+The bound uses a Wilson interval on the subgroup's metric and treats the population value as
+fixed. That is a simplification (the population includes the subgroup and has its own error),
+and it errs slightly toward passing; it is recorded here rather than hidden.
 """
 
 from __future__ import annotations
@@ -59,6 +67,28 @@ def _accuracy(y_true: np.ndarray, y_pred: np.ndarray) -> Optional[float]:
     return float(np.mean(y_true == y_pred)) if y_true.size else None
 
 
+def wilson_interval(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95% Wilson score interval for a proportion. Behaves sensibly at 0% and 100%."""
+    if n <= 0:
+        return 0.0, 1.0
+    p = successes / n
+    denom = 1.0 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return float(max(0.0, centre - half)), float(min(1.0, centre + half))
+
+
+def _metric_counts(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, tuple[int, int]]:
+    """(successes, denominator) for each gated metric."""
+    pos = y_true == 1
+    neg = y_true == 0
+    return {
+        "accuracy": (int(np.sum(y_true == y_pred)), int(y_true.size)),
+        "sensitivity": (int(np.sum(y_pred[pos] == 1)), int(pos.sum())),
+        "false_positive_rate": (int(np.sum(y_pred[neg] == 1)), int(neg.sum())),
+    }
+
+
 @dataclass
 class SubgroupMetrics:
     attribute: str
@@ -69,6 +99,8 @@ class SubgroupMetrics:
     false_positive_rate: Optional[float] = None
     certifiable: bool = True
     reason: str = ""
+    gaps: dict[str, float] = field(default_factory=dict)
+    gap_upper_bounds: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
         def r(v: Optional[float]) -> Optional[float]:
@@ -83,6 +115,8 @@ class SubgroupMetrics:
             "false_positive_rate": r(self.false_positive_rate),
             "certifiable": self.certifiable,
             "reason": self.reason,
+            "gaps": {k: round(v, 4) for k, v in self.gaps.items()},
+            "gap_upper_bounds": {k: round(v, 4) for k, v in self.gap_upper_bounds.items()},
         }
 
 
@@ -98,6 +132,9 @@ class FairnessReport:
     min_subgroup_n: int = MIN_SUBGROUP_N
     subgroups: list[SubgroupMetrics] = field(default_factory=list)
     uncertifiable: list[str] = field(default_factory=list)
+    imprecise: list[str] = field(default_factory=list)
+    max_gap_metric: Optional[str] = None
+    max_gap_upper: Optional[float] = None
     blocking_reasons: list[str] = field(default_factory=list)
     remediation: list[str] = field(default_factory=list)
 
@@ -106,6 +143,11 @@ class FairnessReport:
             "passed": self.passed,
             "max_gap": round(self.max_gap, 4) if self.max_gap is not None else None,
             "max_gap_group": self.max_gap_group,
+            "max_gap_metric": self.max_gap_metric,
+            "max_gap_upper": round(self.max_gap_upper, 4)
+            if self.max_gap_upper is not None
+            else None,
+            "imprecise": self.imprecise,
             "population_accuracy": round(self.population_accuracy, 4)
             if self.population_accuracy is not None
             else None,
@@ -122,7 +164,8 @@ class FairnessReport:
         gap = f"{self.max_gap:.1%}" if self.max_gap is not None else "n/a"
         return (
             f"Fairness gate {verdict}. max_gap={gap} (threshold {self.threshold:.0%}) "
-            f"across {len(self.subgroups)} subgroups; {len(self.uncertifiable)} uncertifiable."
+            f"across {len(self.subgroups)} subgroups; {len(self.uncertifiable)} uncertifiable, "
+            f"{len(self.imprecise)} too imprecise to rule out a gap above the threshold."
         )
 
 
@@ -154,10 +197,12 @@ def evaluate_fairness(
         raise ValueError("y_true and y_pred must have the same shape")
 
     population_accuracy = _accuracy(yt, yp)
+    pop_counts = _metric_counts(yt, yp)
 
     subgroups: list[SubgroupMetrics] = []
     uncertifiable: list[str] = []
-    gaps: list[tuple[float, str]] = []
+    imprecise: list[str] = []
+    gaps: list[tuple[float, str, str, float]] = []
 
     for attr, labels in attributes.items():
         lab = np.asarray(labels, dtype=object)
@@ -183,21 +228,42 @@ def evaluate_fairness(
             m.sensitivity = _sensitivity(yt[mask], yp[mask])
             m.false_positive_rate = _false_positive_rate(yt[mask], yp[mask])
 
-            if m.accuracy is not None and population_accuracy is not None:
-                gap = abs(m.accuracy - population_accuracy)
-                gaps.append((gap, f"{attr}={group}"))
-                m.reason = f"accuracy gap {gap:.1%} vs population {population_accuracy:.1%}"
+            sub_counts = _metric_counts(yt[mask], yp[mask])
+            notes: list[str] = []
+            for metric, (k, d) in sub_counts.items():
+                pk, pd = pop_counts[metric]
+                if d == 0 or pd == 0:
+                    imprecise.append(f"{attr}={group}: no cases to measure {metric}")
+                    continue
+                pop_val = pk / pd
+                gap = abs(k / d - pop_val)
+                lo, hi = wilson_interval(k, d)
+                upper = max(abs(lo - pop_val), abs(hi - pop_val))
+                m.gaps[metric] = gap
+                m.gap_upper_bounds[metric] = upper
+                gaps.append((gap, f"{attr}={group}", metric, upper))
+                notes.append(f"{metric} gap {gap:.1%} (95% upper bound {upper:.1%})")
+                if upper > threshold and gap <= threshold:
+                    imprecise.append(
+                        f"{attr}={group}: {metric} gap {gap:.1%} but cannot rule out "
+                        f"{upper:.1%} (n={d})"
+                    )
+            m.reason = "; ".join(notes)
 
             subgroups.append(m)
 
-    max_gap, max_gap_group = max(gaps, key=lambda x: x[0]) if gaps else (None, None)
+    worst = max(gaps, key=lambda x: x[0]) if gaps else None
+    max_gap = worst[0] if worst else None
+    max_gap_group = worst[1] if worst else None
+    max_gap_metric = worst[2] if worst else None
+    max_gap_upper = max((g[3] for g in gaps), default=None)
 
     blocking: list[str] = []
     remediation: list[str] = []
 
     if max_gap is not None and max_gap > threshold:
         blocking.append(
-            f"Subgroup accuracy gap {max_gap:.1%} for {max_gap_group} exceeds the "
+            f"Subgroup {max_gap_metric} gap {max_gap:.1%} for {max_gap_group} exceeds the "
             f"{threshold:.0%} threshold."
         )
         remediation.append(
@@ -206,10 +272,17 @@ def evaluate_fairness(
             "(docs/REFERENCES.md [13])."
         )
 
-    if uncertifiable:
+    if imprecise:
         blocking.append(
-            f"{len(uncertifiable)} subgroup(s) cannot be certified: {', '.join(uncertifiable)}."
+            f"{len(imprecise)} subgroup measurement(s) are too imprecise to certify a gap within "
+            f"{threshold:.0%}: {'; '.join(imprecise)}."
         )
+
+    if uncertifiable or imprecise:
+        if uncertifiable:
+            blocking.append(
+                f"{len(uncertifiable)} subgroup(s) cannot be certified: {', '.join(uncertifiable)}."
+            )
         remediation.append(
             "Either collect enough data to certify these subgroups, or narrow the model's "
             "documented intended population IN WRITING so the limitation is visible to every "
@@ -225,6 +298,9 @@ def evaluate_fairness(
         min_subgroup_n=min_n,
         subgroups=subgroups,
         uncertifiable=uncertifiable,
+        imprecise=imprecise,
+        max_gap_metric=max_gap_metric,
+        max_gap_upper=max_gap_upper,
         blocking_reasons=blocking,
         remediation=remediation,
     )

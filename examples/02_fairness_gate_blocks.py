@@ -42,10 +42,25 @@ for m in r2.remediation:
 
 # ---------------------------------------------------------------- Case 3: passes
 print("\nCASE 3 — equal performance across adequately sized subgroups")
-y_true = np.array([1, 0] * 60)
-groups = ["majority-group"] * 60 + ["under-represented-group"] * 60
+# "Adequately sized" means big enough that the 95% upper bound on every gap (accuracy,
+# sensitivity, false-positive rate) is within 10 points — about 100 positive and 100 negative
+# cases per group here, not just n >= 30 (ADR-0015, docs/16 §8).
+y_true = np.array([1, 0] * 200)
+groups = ["majority-group"] * 200 + ["under-represented-group"] * 200
 r3 = evaluate_fairness(y_true, y_true.copy(), {"race_ethnicity": groups})
 print(f"  {r3.summary()}")
+
+# ---------------------------------------------------------------- Case 4: imprecise
+print("\nCASE 4 — a small measured gap on 30 people is not proof of fairness")
+y_true = np.array([1, 0] * 150)
+y_pred = y_true.copy()
+y_pred[:24] = 1 - y_pred[:24]  # majority group: 24 errors in 270 (91.1% accuracy)
+y_pred[270:273] = 1 - y_pred[270:273]  # small group: 3 errors in 30 (90.0% accuracy)
+groups = ["majority-group"] * 270 + ["under-represented-group"] * 30
+r4 = evaluate_fairness(y_true, y_pred, {"race_ethnicity": groups})
+print(f"  {r4.summary()}")
+for b in r4.blocking_reasons:
+    print(f"  BLOCKED: {b}")
 
 print("\n" + "=" * 88)
 print("""

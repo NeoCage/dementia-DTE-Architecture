@@ -214,7 +214,10 @@
         "median": { "type": ["number", "null"] },
         "mad": { "type": ["number", "null"], "description": "Median absolute deviation; used for robust z-scores." },
         "n": { "type": "integer", "minimum": 0 },
-        "window_days": { "type": "integer", "minimum": 1 }
+        "window_days": { "type": "integer", "minimum": 1 },
+        "anchor_median": { "type": ["number", "null"], "description": "Median frozen once after a full window (ADR-0014). Changed only by a clinician-initiated re-anchor." },
+        "anchor_sigma": { "type": ["number", "null"], "minimum": 0, "description": "Deliberately widened spread used by the drift check (ADR-0014)." },
+        "anchored_at": { "type": ["string", "null"], "format": "date-time" }
       }
     },
     "qualityFlag": {

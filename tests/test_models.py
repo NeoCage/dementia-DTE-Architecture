@@ -152,3 +152,76 @@ class TestDeviationDetection:
         b = self._established_baseline([1.1] * 30)
         r = DeviationDetector().evaluate("nonexistent", [1.0], b)
         assert not r.deviated
+
+
+class TestTrajectoryIntervalWidth:
+    def test_three_visits_use_the_exact_t_value(self):
+        """Regression (docs/16 §9): at 3 visits there is 1 degree of freedom, t = 12.71.
+
+        The old code used 2.78 for every n <= 30, so the interval was ~4.6x too narrow exactly
+        where data are thinnest.
+        """
+        from scipy import stats
+
+        times, values = [0.0, 6.0, 12.0], [26.0, 25.0, 23.5]
+        f = forecast_trajectory(times, values, horizon_months=12)
+        t = np.asarray(times)
+        y = np.asarray(values)
+        slope, intercept = np.polyfit(t, y, 1)
+        resid_se = np.sqrt(np.sum((y - (slope * t + intercept)) ** 2) / 1)
+        t_future = t.max() + 12.0
+        se = resid_se * np.sqrt(
+            1 + 1 / 3 + (t_future - t.mean()) ** 2 / np.sum((t - t.mean()) ** 2)
+        )
+        expected_width = 2 * stats.t.ppf(0.975, 1) * se
+        assert f.ci_upper[-1] - f.ci_lower[-1] == pytest.approx(expected_width, rel=1e-6)
+
+
+class TestSlowDriftDetection:
+    """ADR-0014: slow decline must not be absorbed by the rolling baseline."""
+
+    @staticmethod
+    def _feed(values: list[float]) -> Baseline:
+        from datetime import datetime, timedelta, timezone
+
+        b = Baseline()
+        start = datetime.now(timezone.utc) - timedelta(days=len(values) + 1)
+        for i, v in enumerate(values):
+            b.update({"gait_speed_ms": v}, at=start + timedelta(days=i))
+        return b
+
+    def test_slow_decline_is_detected_as_drift(self):
+        """Regression: with a live-updating baseline this decline was never flagged.
+
+        60 stable days, then 0.0015 m/s per day (about 0.045 m/s per month) for 90 days —
+        a synthetic, deliberately fast decline (🟡 ILLUSTRATIVE).
+        """
+        rng = np.random.default_rng(7)
+        stable = list(1.0 + 0.05 * rng.standard_normal(60))
+        decline = [1.0 + 0.05 * rng.standard_normal() - 0.0015 * d for d in range(1, 91)]
+        values = stable + decline
+        b = self._feed(values)
+        r = DeviationDetector().evaluate("gait_speed_ms", values[-60:], b)
+        assert r.deviated
+        assert r.kind == "drift"
+
+    def test_stable_series_does_not_drift(self):
+        rng = np.random.default_rng(11)
+        values = list(1.0 + 0.05 * rng.standard_normal(150))
+        b = self._feed(values)
+        r = DeviationDetector().evaluate("gait_speed_ms", values[-60:], b)
+        assert not r.deviated
+
+    def test_single_wild_reading_cannot_trigger_drift(self):
+        """SAFETY PROPERTY: the per-step cap stops one outlier crossing the threshold alone."""
+        rng = np.random.default_rng(3)
+        values = list(1.0 + 0.05 * rng.standard_normal(60))
+        b = self._feed(values)
+        r = DeviationDetector().evaluate("gait_speed_ms", values[-59:] + [0.0], b)
+        assert r.kind != "drift"
+
+    def test_no_drift_check_before_anchor_exists(self):
+        b = self._feed([1.0 + 0.01 * ((-1) ** i) for i in range(20)])
+        assert b.stats["gait_speed_ms"].anchor_median is None
+        r = DeviationDetector().evaluate("gait_speed_ms", [1.0] * 5, b)
+        assert r.drift_cusum is None

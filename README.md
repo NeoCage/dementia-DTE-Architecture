@@ -82,7 +82,7 @@ See [§15 The Fidelity Ladder](docs/15-fidelity-ladder.md).
 | **A clinician or care leader** | [§2 Requirements](docs/02-requirements-and-traceability.md) → [§7 Validation](docs/07-validation-and-benchmarks.md) → [§10 Governance & Ethics](docs/10-governance-and-ethics.md) | 40 min |
 | **An engineer** | [§1](docs/01-architecture-overview.md) → [§15 Fidelity Ladder](docs/15-fidelity-ladder.md) → [§3 DTE](docs/03-digital-twin-engine.md) → [§4 MAP](docs/04-memory-anchoring-pipeline.md) → [ADRs](docs/adr/) → run the code | 100 min |
 | **A data / integration engineer** | [§5 Data Architecture](docs/05-data-architecture.md) → [`schemas/`](schemas/) → [§8 Security](docs/08-security-and-privacy.md) | 45 min |
-| **A reviewer or examiner** | [§2 Traceability](docs/02-requirements-and-traceability.md) → [ADRs](docs/adr/) → [`docs/REFERENCES.md`](docs/REFERENCES.md) | 60 min |
+| **A reviewer or examiner** | [§2 Traceability](docs/02-requirements-and-traceability.md) → [ADRs](docs/adr/) → [§16 Worked by Hand](docs/16-worked-by-hand.md) → [`docs/REFERENCES.md`](docs/REFERENCES.md) | 75 min |
 | **Living with dementia, or caring for someone who is** | [§10 Governance & Ethics](docs/10-governance-and-ethics.md) — written without jargon | 15 min |
 
 Full index with reading paths: **[`docs/README.md`](docs/README.md)**
